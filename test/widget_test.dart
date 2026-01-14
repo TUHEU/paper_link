@@ -224,11 +224,16 @@ class DatabaseHelper {
     final dbPath = await getDatabasesPath();
     final path = path_helper.join(dbPath, filePath);
 
-    return await openDatabase(path, version: 1, onCreate: _createDB);
+    return await openDatabase(
+      path,
+      version: 2,
+      onCreate: _createDB,
+      onUpgrade: _onUpgrade,
+    );
   }
 
   Future<void> _createDB(Database db, int version) async {
-    // Users table
+    // Users table with GPS and messaging settings
     await db.execute('''
       CREATE TABLE users (
         id TEXT PRIMARY KEY,
@@ -238,7 +243,11 @@ class DatabaseHelper {
         lastName TEXT NOT NULL,
         role TEXT NOT NULL,
         profileImage BLOB,
-        createdAt TEXT NOT NULL
+        createdAt TEXT NOT NULL,
+        gpsEnabled INTEGER DEFAULT 0,
+        messagingEnabled INTEGER DEFAULT 0,
+        locationPermission INTEGER DEFAULT 0,
+        cameraPermission INTEGER DEFAULT 0
       )
     ''');
 
@@ -332,7 +341,7 @@ class DatabaseHelper {
       'radius': 50.0,
     });
 
-    // Insert admin user (PaperLink admin credentials)
+    // Insert admin user (PaperLink admin credentials) with all permissions enabled
     await db.insert('users', {
       'id': 'admin001',
       'email': 'admin@paperlink.edu',
@@ -341,9 +350,13 @@ class DatabaseHelper {
       'lastName': 'Admin',
       'role': 'admin',
       'createdAt': DateTime.now().toString(),
+      'gpsEnabled': 1,
+      'messagingEnabled': 1,
+      'locationPermission': 1,
+      'cameraPermission': 1,
     });
 
-    // Insert sample users
+    // Insert sample users with GPS and messaging enabled for students
     await db.insert('users', {
       'id': 'student001',
       'email': 'john@paperlink.edu',
@@ -352,6 +365,10 @@ class DatabaseHelper {
       'lastName': 'Doe',
       'role': 'student',
       'createdAt': DateTime.now().toString(),
+      'gpsEnabled': 1,
+      'messagingEnabled': 1,
+      'locationPermission': 1,
+      'cameraPermission': 1,
     });
 
     await db.insert('users', {
@@ -362,6 +379,10 @@ class DatabaseHelper {
       'lastName': 'Smith',
       'role': 'teacher',
       'createdAt': DateTime.now().toString(),
+      'gpsEnabled': 0,
+      'messagingEnabled': 1,
+      'locationPermission': 0,
+      'cameraPermission': 0,
     });
 
     // Insert sample papers
@@ -401,6 +422,35 @@ class DatabaseHelper {
       'grade': 'A',
       'feedback': 'Excellent research work',
     });
+  }
+
+  Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 2) {
+      // Add new columns for GPS and messaging settings
+      await db.execute(
+        'ALTER TABLE users ADD COLUMN gpsEnabled INTEGER DEFAULT 0',
+      );
+      await db.execute(
+        'ALTER TABLE users ADD COLUMN messagingEnabled INTEGER DEFAULT 0',
+      );
+      await db.execute(
+        'ALTER TABLE users ADD COLUMN locationPermission INTEGER DEFAULT 0',
+      );
+      await db.execute(
+        'ALTER TABLE users ADD COLUMN cameraPermission INTEGER DEFAULT 0',
+      );
+
+      // Update existing users based on role
+      await db.execute(
+        'UPDATE users SET gpsEnabled = 1, messagingEnabled = 1 WHERE role = "admin"',
+      );
+      await db.execute(
+        'UPDATE users SET gpsEnabled = 1, messagingEnabled = 1 WHERE role = "student"',
+      );
+      await db.execute(
+        'UPDATE users SET gpsEnabled = 0, messagingEnabled = 1 WHERE role = "teacher"',
+      );
+    }
   }
 
   // User methods
@@ -446,6 +496,34 @@ class DatabaseHelper {
       user,
       where: 'id = ?',
       whereArgs: [user['id']],
+    );
+  }
+
+  Future<int> updateUserPermissions(
+    String userId, {
+    bool? gpsEnabled,
+    bool? messagingEnabled,
+    bool? locationPermission,
+    bool? cameraPermission,
+  }) async {
+    final db = await instance.database;
+    final updates = <String, dynamic>{};
+
+    if (gpsEnabled != null) updates['gpsEnabled'] = gpsEnabled ? 1 : 0;
+    if (messagingEnabled != null)
+      updates['messagingEnabled'] = messagingEnabled ? 1 : 0;
+    if (locationPermission != null)
+      updates['locationPermission'] = locationPermission ? 1 : 0;
+    if (cameraPermission != null)
+      updates['cameraPermission'] = cameraPermission ? 1 : 0;
+
+    if (updates.isEmpty) return 0;
+
+    return await db.update(
+      'users',
+      updates,
+      where: 'id = ?',
+      whereArgs: [userId],
     );
   }
 
@@ -1238,15 +1316,29 @@ class _LoginScreenState extends State<LoginScreen> {
 
   Future<void> _checkPermissions() async {
     if (widget.role != 'admin') {
-      final hasLocationPermission = await _locationService
-          .checkLocationPermission();
-      final cameraStatus = await Permission.camera.status;
-      final hasCameraPermission = cameraStatus.isGranted;
+      // Check user's permission settings from database
+      final user = await DatabaseHelper.instance.getUserByEmail(
+        _emailController.text.trim(),
+      );
+      if (user != null) {
+        final hasLocationPermission = user['locationPermission'] == 1;
+        final hasCameraPermission = user['cameraPermission'] == 1;
 
-      setState(() {
-        _locationEnabled = hasLocationPermission;
-        _cameraEnabled = hasCameraPermission;
-      });
+        setState(() {
+          _locationEnabled = hasLocationPermission;
+          _cameraEnabled = hasCameraPermission;
+        });
+      } else {
+        final hasLocationPermission = await _locationService
+            .checkLocationPermission();
+        final cameraStatus = await Permission.camera.status;
+        final hasCameraPermission = cameraStatus.isGranted;
+
+        setState(() {
+          _locationEnabled = hasLocationPermission;
+          _cameraEnabled = hasCameraPermission;
+        });
+      }
     }
   }
 
@@ -1255,6 +1347,17 @@ class _LoginScreenState extends State<LoginScreen> {
     setState(() {
       _cameraEnabled = status.isGranted;
     });
+
+    // Update user's camera permission in database
+    final user = await DatabaseHelper.instance.getUserByEmail(
+      _emailController.text.trim(),
+    );
+    if (user != null) {
+      await DatabaseHelper.instance.updateUserPermissions(
+        user['id'],
+        cameraPermission: status.isGranted,
+      );
+    }
   }
 
   @override
@@ -1375,6 +1478,12 @@ class _LoginScreenState extends State<LoginScreen> {
                             }
                             return null;
                           },
+                          onChanged: (value) async {
+                            // Check permissions when email changes
+                            if (value.contains('@')) {
+                              await _checkPermissions();
+                            }
+                          },
                         ),
                       ),
                       const SizedBox(height: 20),
@@ -1435,6 +1544,18 @@ class _LoginScreenState extends State<LoginScreen> {
                               setState(() {
                                 _locationEnabled = hasPermission;
                               });
+
+                              // Update user's location permission in database
+                              final user = await DatabaseHelper.instance
+                                  .getUserByEmail(_emailController.text.trim());
+                              if (user != null) {
+                                await DatabaseHelper.instance
+                                    .updateUserPermissions(
+                                      user['id'],
+                                      locationPermission: hasPermission,
+                                    );
+                              }
+
                               if (!hasPermission) {
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   const SnackBar(
@@ -1678,6 +1799,8 @@ class _LoginScreenState extends State<LoginScreen> {
             'firstName': 'Fahdil',
             'lastName': 'Admin',
             'role': 'admin',
+            'gpsEnabled': 1,
+            'messagingEnabled': 1,
           }),
         );
 
@@ -1709,8 +1832,19 @@ class _LoginScreenState extends State<LoginScreen> {
         return;
       }
 
+      // Check if user has GPS and messaging enabled
+      final gpsEnabled = user['gpsEnabled'] == 1;
+      final messagingEnabled = user['messagingEnabled'] == 1;
+
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('currentUser', json.encode(user));
+      await prefs.setString(
+        'currentUser',
+        json.encode({
+          ...user,
+          'gpsEnabled': gpsEnabled,
+          'messagingEnabled': messagingEnabled,
+        }),
+      );
 
       Navigator.pushAndRemoveUntil(
         context,
@@ -1968,6 +2102,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final gpsEnabled = _currentUser?['gpsEnabled'] == 1;
+    final messagingEnabled = _currentUser?['messagingEnabled'] == 1;
+
     return Scaffold(
       backgroundColor: const Color(0xFF1a237e),
       body: SafeArea(
@@ -2020,10 +2157,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           children: [
                             IconButton(
                               icon: const Icon(Icons.chat, color: Colors.white),
-                              onPressed: _openMessages,
+                              onPressed: messagingEnabled
+                                  ? _openMessages
+                                  : null,
                               tooltip: 'Messages',
                             ),
-                            if (_unreadMessages > 0)
+                            if (_unreadMessages > 0 && messagingEnabled)
                               Positioned(
                                 right: 8,
                                 top: 8,
@@ -2045,6 +2184,27 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                       fontWeight: FontWeight.bold,
                                     ),
                                     textAlign: TextAlign.center,
+                                  ),
+                                ),
+                              ),
+                            if (!messagingEnabled)
+                              Positioned(
+                                right: 8,
+                                top: 8,
+                                child: Container(
+                                  padding: const EdgeInsets.all(2),
+                                  decoration: const BoxDecoration(
+                                    color: Colors.grey,
+                                    shape: BoxShape.circle,
+                                  ),
+                                  constraints: const BoxConstraints(
+                                    minWidth: 16,
+                                    minHeight: 16,
+                                  ),
+                                  child: const Icon(
+                                    Icons.block,
+                                    color: Colors.white,
+                                    size: 10,
                                   ),
                                 ),
                               ),
@@ -2107,6 +2267,76 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       ),
                     ),
                     const SizedBox(height: 15),
+
+                    // User Status Indicators
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        if (gpsEnabled)
+                          Container(
+                            margin: const EdgeInsets.only(right: 10),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.green.withOpacity(0.2),
+                              borderRadius: BorderRadius.circular(15),
+                              border: Border.all(color: Colors.green),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(
+                                  Icons.gps_fixed,
+                                  size: 14,
+                                  color: Colors.green,
+                                ),
+                                const SizedBox(width: 5),
+                                const Text(
+                                  'GPS',
+                                  style: TextStyle(
+                                    color: Colors.green,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        if (messagingEnabled)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.blue.withOpacity(0.2),
+                              borderRadius: BorderRadius.circular(15),
+                              border: Border.all(color: Colors.blue),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(
+                                  Icons.chat,
+                                  size: 14,
+                                  color: Colors.blue,
+                                ),
+                                const SizedBox(width: 5),
+                                const Text(
+                                  'Messages',
+                                  style: TextStyle(
+                                    color: Colors.blue,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+
+                    const SizedBox(height: 15),
                     Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 20,
@@ -2145,7 +2375,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 ),
               ),
 
-              if (widget.role != 'admin')
+              if (widget.role != 'admin' && gpsEnabled)
                 Container(
                   margin: const EdgeInsets.all(20),
                   padding: const EdgeInsets.all(15),
@@ -2236,6 +2466,44 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   ),
                 ),
 
+              if (widget.role != 'admin' && !gpsEnabled)
+                Container(
+                  margin: const EdgeInsets.all(20),
+                  padding: const EdgeInsets.all(15),
+                  decoration: BoxDecoration(
+                    color: Colors.red.withOpacity(0.1),
+                    borderRadius: BorderRadius.circular(15),
+                    border: Border.all(color: Colors.red.withOpacity(0.3)),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.gps_off, color: Colors.red),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'GPS Disabled',
+                              style: TextStyle(
+                                color: Colors.red,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            Text(
+                              'Contact admin to enable GPS tracking',
+                              style: TextStyle(
+                                color: Colors.red.withOpacity(0.8),
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
               Padding(
                 padding: const EdgeInsets.all(20),
                 child: Column(
@@ -2298,6 +2566,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   List<Widget> _getDashboardActions() {
+    final gpsEnabled = _currentUser?['gpsEnabled'] == 1;
+    final messagingEnabled = _currentUser?['messagingEnabled'] == 1;
+
     if (widget.role == 'admin') {
       return [
         _buildDashboardCard(
@@ -2310,6 +2581,16 @@ class _DashboardScreenState extends State<DashboardScreen> {
             MaterialPageRoute(
               builder: (context) => const UserManagementScreen(),
             ),
+          ),
+        ),
+        _buildDashboardCard(
+          icon: Icons.person_add,
+          title: 'Add User',
+          subtitle: 'Create new user',
+          color: const Color(0xFF4CAF50),
+          onTap: () => Navigator.push(
+            context,
+            MaterialPageRoute(builder: (context) => const RegisterUserScreen()),
           ),
         ),
         _buildDashboardCard(
@@ -2341,13 +2622,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
           color: const Color(0xFF9C27B0),
           onTap: _showAnalytics,
         ),
-        _buildDashboardCard(
-          icon: Icons.settings,
-          title: 'Settings',
-          subtitle: 'System settings',
-          color: const Color(0xFF607D8B),
-          onTap: _showSettings,
-        ),
       ];
     } else if (widget.role == 'teacher') {
       return [
@@ -2376,8 +2650,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
           icon: Icons.location_on,
           title: 'Location',
           subtitle: 'View GPS data',
-          color: const Color(0xFFF44336),
-          onTap: _showLocationDetails,
+          color: gpsEnabled ? const Color(0xFFF44336) : Colors.grey,
+          onTap: gpsEnabled ? _showLocationDetails : null,
         ),
         _buildDashboardCard(
           icon: Icons.photo_camera,
@@ -2390,9 +2664,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
           icon: Icons.chat,
           title: 'Messages',
           subtitle: 'Communicate',
-          color: const Color(0xFF00BCD4),
-          count: _unreadMessages,
-          onTap: _openMessages,
+          color: messagingEnabled ? const Color(0xFF00BCD4) : Colors.grey,
+          count: messagingEnabled ? _unreadMessages : 0,
+          onTap: messagingEnabled ? _openMessages : null,
         ),
       ];
     } else {
@@ -2401,8 +2675,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
           icon: Icons.camera_alt,
           title: 'Mark Attendance',
           subtitle: 'Take photo to mark',
-          color: const Color(0xFF4CAF50),
-          onTap: _showClassroomSelection,
+          color: gpsEnabled ? const Color(0xFF4CAF50) : Colors.grey,
+          onTap: gpsEnabled ? _showClassroomSelection : null,
         ),
         _buildDashboardCard(
           icon: Icons.upload_file,
@@ -2436,9 +2710,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
           icon: Icons.chat,
           title: 'Messages',
           subtitle: 'Communicate',
-          color: const Color(0xFFF44336),
-          count: _unreadMessages,
-          onTap: _openMessages,
+          color: messagingEnabled ? const Color(0xFFF44336) : Colors.grey,
+          count: messagingEnabled ? _unreadMessages : 0,
+          onTap: messagingEnabled ? _openMessages : null,
         ),
       ];
     }
@@ -2450,84 +2724,94 @@ class _DashboardScreenState extends State<DashboardScreen> {
     required String subtitle,
     required Color color,
     int? count,
-    required VoidCallback onTap,
+    required VoidCallback? onTap,
   }) {
+    final isDisabled = onTap == null;
+
     return InkWell(
-      onTap: onTap,
+      onTap: isDisabled ? null : onTap,
       borderRadius: BorderRadius.circular(15),
-      child: Container(
-        decoration: BoxDecoration(
-          color: Colors.white.withOpacity(0.1),
-          borderRadius: BorderRadius.circular(15),
-          border: Border.all(color: Colors.white.withOpacity(0.2)),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withOpacity(0.2),
-              blurRadius: 10,
-              offset: const Offset(0, 4),
-            ),
-          ],
-        ),
-        child: Stack(
-          children: [
-            Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(15),
-                  decoration: BoxDecoration(
-                    color: color.withOpacity(0.2),
-                    shape: BoxShape.circle,
+      child: Opacity(
+        opacity: isDisabled ? 0.5 : 1.0,
+        child: Container(
+          decoration: BoxDecoration(
+            color: Colors.white.withOpacity(0.1),
+            borderRadius: BorderRadius.circular(15),
+            border: Border.all(color: Colors.white.withOpacity(0.2)),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withOpacity(0.2),
+                blurRadius: 10,
+                offset: const Offset(0, 4),
+              ),
+            ],
+          ),
+          child: Stack(
+            children: [
+              Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(15),
+                    decoration: BoxDecoration(
+                      color: color.withOpacity(0.2),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(icon, color: color, size: 30),
                   ),
-                  child: Icon(icon, color: color, size: 30),
-                ),
-                const SizedBox(height: 15),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  child: Text(
-                    title,
-                    style: const TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.white,
+                  const SizedBox(height: 15),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: Text(
+                      title,
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.white,
+                      ),
+                      textAlign: TextAlign.center,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  Text(
+                    subtitle,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: Colors.white.withOpacity(0.7),
                     ),
                     textAlign: TextAlign.center,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
                   ),
-                ),
-                const SizedBox(height: 5),
-                Text(
-                  subtitle,
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: Colors.white.withOpacity(0.7),
-                  ),
-                  textAlign: TextAlign.center,
-                ),
-              ],
-            ),
-            if (count != null && count > 0)
-              Positioned(
-                top: 10,
-                right: 10,
-                child: Container(
-                  padding: const EdgeInsets.all(6),
-                  decoration: BoxDecoration(
-                    color: color,
-                    shape: BoxShape.circle,
-                  ),
-                  child: Text(
-                    count.toString(),
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 12,
-                      fontWeight: FontWeight.bold,
+                  if (isDisabled)
+                    const Padding(
+                      padding: EdgeInsets.only(top: 5),
+                      child: Icon(Icons.lock, size: 16, color: Colors.grey),
+                    ),
+                ],
+              ),
+              if (count != null && count > 0)
+                Positioned(
+                  top: 10,
+                  right: 10,
+                  child: Container(
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(
+                      color: color,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Text(
+                      count.toString(),
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -3388,6 +3672,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final papers = await DatabaseHelper.instance.getAllPapers();
     final classrooms = await DatabaseHelper.instance.getAllClassrooms();
 
+    final gpsEnabledUsers = users
+        .where((user) => user['gpsEnabled'] == 1)
+        .length;
+
+    final messagingEnabledUsers = users
+        .where((user) => user['messagingEnabled'] == 1)
+        .length;
+
     final gpsVerified = attendance
         .where((record) => record['verifiedByGPS'] == 1)
         .length;
@@ -3413,6 +3705,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
               children: [
                 _buildAnalyticsItem('Total Users', users.length.toString()),
                 _buildAnalyticsItem(
+                  'GPS Enabled Users',
+                  gpsEnabledUsers.toString(),
+                ),
+                _buildAnalyticsItem(
+                  'Messaging Enabled Users',
+                  messagingEnabledUsers.toString(),
+                ),
+                _buildAnalyticsItem(
                   'Total Attendance',
                   attendance.length.toString(),
                 ),
@@ -3435,7 +3735,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     borderRadius: BorderRadius.circular(10),
                   ),
                   child: const Text(
-                    'System Status: Active\nDatabase: Connected\nLocation: GPS Enabled\nPaper System: Operational',
+                    'System Status: Active\nDatabase: Connected\nLocation: GPS Enabled\nPaper System: Operational\nMessaging: Enabled',
                     style: TextStyle(color: Colors.white70, fontSize: 12),
                   ),
                 ),
@@ -3468,58 +3768,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
             style: const TextStyle(
               color: Colors.white,
               fontWeight: FontWeight.bold,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _showSettings() {
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: const Color(0xFF283593),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text('Settings', style: TextStyle(color: Colors.white)),
-        content: const SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'System Settings',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              SizedBox(height: 10),
-              Text(
-                'Version: 2.0.0\n'
-                'Database: SQLite\n'
-                'Location: GPS Enabled\n'
-                'Camera: Integrated\n'
-                'Paper System: Active\n'
-                'Messaging: Enabled\n\n'
-                'Features:\n'
-                '• User Registration\n'
-                '• GPS Attendance\n'
-                '• Photo Capture\n'
-                '• Paper Submission\n'
-                '• Messaging System\n'
-                '• Role-based Access',
-                style: TextStyle(color: Colors.white70, fontSize: 12),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text(
-              'CLOSE',
-              style: TextStyle(color: Color(0xFF4CAF50)),
             ),
           ),
         ],
@@ -4127,6 +4375,42 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
     }
   }
 
+  Future<void> _toggleGPS(String userId, bool currentStatus) async {
+    await DatabaseHelper.instance.updateUserPermissions(
+      userId,
+      gpsEnabled: !currentStatus,
+    );
+    await _loadUsers();
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        backgroundColor: !currentStatus
+            ? const Color(0xFF4CAF50)
+            : const Color(0xFFF44336),
+        content: Text(!currentStatus ? 'GPS Enabled' : 'GPS Disabled'),
+      ),
+    );
+  }
+
+  Future<void> _toggleMessaging(String userId, bool currentStatus) async {
+    await DatabaseHelper.instance.updateUserPermissions(
+      userId,
+      messagingEnabled: !currentStatus,
+    );
+    await _loadUsers();
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        backgroundColor: !currentStatus
+            ? const Color(0xFF4CAF50)
+            : const Color(0xFFF44336),
+        content: Text(
+          !currentStatus ? 'Messaging Enabled' : 'Messaging Disabled',
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -4173,6 +4457,18 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                           icon: const Icon(Icons.refresh, color: Colors.white),
                           onPressed: _loadUsers,
                         ),
+                        IconButton(
+                          icon: const Icon(
+                            Icons.person_add,
+                            color: Colors.white,
+                          ),
+                          onPressed: () => Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (context) => const RegisterUserScreen(),
+                            ),
+                          ),
+                        ),
                       ],
                     ),
                     const SizedBox(height: 20),
@@ -4203,6 +4499,12 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                         itemCount: _users.length,
                         itemBuilder: (context, index) {
                           final user = _users[index];
+                          final gpsEnabled = user['gpsEnabled'] == 1;
+                          final messagingEnabled =
+                              user['messagingEnabled'] == 1;
+                          final isAdmin = user['role'] == 'admin';
+                          final isStudent = user['role'] == 'student';
+
                           return Card(
                             color: Colors.white.withOpacity(0.1),
                             margin: const EdgeInsets.only(bottom: 10),
@@ -4222,9 +4524,118 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                                 '${user['firstName']} ${user['lastName']}',
                                 style: const TextStyle(color: Colors.white),
                               ),
-                              subtitle: Text(
-                                '${user['email']} - ${user['role']}',
-                                style: const TextStyle(color: Colors.white70),
+                              subtitle: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '${user['email']} - ${user['role']}',
+                                    style: const TextStyle(
+                                      color: Colors.white70,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 5),
+                                  Row(
+                                    children: [
+                                      GestureDetector(
+                                        onTap: isAdmin
+                                            ? null
+                                            : () => _toggleGPS(
+                                                user['id'],
+                                                gpsEnabled,
+                                              ),
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: gpsEnabled
+                                                ? Colors.green.withOpacity(0.2)
+                                                : Colors.red.withOpacity(0.2),
+                                            borderRadius: BorderRadius.circular(
+                                              10,
+                                            ),
+                                            border: Border.all(
+                                              color: gpsEnabled
+                                                  ? Colors.green
+                                                  : Colors.red,
+                                            ),
+                                          ),
+                                          child: Row(
+                                            children: [
+                                              Icon(
+                                                Icons.gps_fixed,
+                                                size: 12,
+                                                color: gpsEnabled
+                                                    ? Colors.green
+                                                    : Colors.red,
+                                              ),
+                                              const SizedBox(width: 4),
+                                              Text(
+                                                'GPS',
+                                                style: TextStyle(
+                                                  color: gpsEnabled
+                                                      ? Colors.green
+                                                      : Colors.red,
+                                                  fontSize: 10,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      GestureDetector(
+                                        onTap: isAdmin
+                                            ? null
+                                            : () => _toggleMessaging(
+                                                user['id'],
+                                                messagingEnabled,
+                                              ),
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: messagingEnabled
+                                                ? Colors.blue.withOpacity(0.2)
+                                                : Colors.red.withOpacity(0.2),
+                                            borderRadius: BorderRadius.circular(
+                                              10,
+                                            ),
+                                            border: Border.all(
+                                              color: messagingEnabled
+                                                  ? Colors.blue
+                                                  : Colors.red,
+                                            ),
+                                          ),
+                                          child: Row(
+                                            children: [
+                                              Icon(
+                                                Icons.chat,
+                                                size: 12,
+                                                color: messagingEnabled
+                                                    ? Colors.blue
+                                                    : Colors.red,
+                                              ),
+                                              const SizedBox(width: 4),
+                                              Text(
+                                                'Messages',
+                                                style: TextStyle(
+                                                  color: messagingEnabled
+                                                      ? Colors.blue
+                                                      : Colors.red,
+                                                  fontSize: 10,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
                               ),
                               trailing: user['role'] != 'admin'
                                   ? IconButton(
@@ -4281,6 +4692,10 @@ class _RegisterUserScreenState extends State<RegisterUserScreen> {
   bool _isLoading = false;
   String? _errorMessage;
   String? _successMessage;
+
+  // Default permissions based on role
+  bool _enableGPS = true;
+  bool _enableMessaging = true;
 
   @override
   Widget build(BuildContext context) {
@@ -4557,6 +4972,100 @@ class _RegisterUserScreenState extends State<RegisterUserScreen> {
 
                       const SizedBox(height: 20),
 
+                      // Permission Settings
+                      if (_selectedRole != 'admin')
+                        Container(
+                          decoration: BoxDecoration(
+                            color: Colors.white.withOpacity(0.1),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: Colors.white.withOpacity(0.2),
+                            ),
+                          ),
+                          padding: const EdgeInsets.all(20),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                'Enable Features',
+                                style: TextStyle(color: Colors.white70),
+                              ),
+                              const SizedBox(height: 10),
+
+                              // GPS Toggle
+                              Row(
+                                children: [
+                                  Icon(
+                                    Icons.gps_fixed,
+                                    color: _enableGPS
+                                        ? Colors.green
+                                        : Colors.grey,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  const Expanded(
+                                    child: Text(
+                                      'GPS Location Tracking',
+                                      style: TextStyle(color: Colors.white),
+                                    ),
+                                  ),
+                                  Switch(
+                                    value: _enableGPS,
+                                    onChanged: _selectedRole == 'student'
+                                        ? (value) =>
+                                              setState(() => _enableGPS = value)
+                                        : null,
+                                    activeColor: Colors.green,
+                                  ),
+                                ],
+                              ),
+                              if (_selectedRole != 'student')
+                                Padding(
+                                  padding: const EdgeInsets.only(
+                                    left: 34,
+                                    top: 4,
+                                  ),
+                                  child: Text(
+                                    'Only students require GPS for attendance',
+                                    style: TextStyle(
+                                      color: Colors.white.withOpacity(0.6),
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ),
+
+                              const SizedBox(height: 15),
+
+                              // Messaging Toggle
+                              Row(
+                                children: [
+                                  Icon(
+                                    Icons.chat,
+                                    color: _enableMessaging
+                                        ? Colors.blue
+                                        : Colors.grey,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  const Expanded(
+                                    child: Text(
+                                      'Messaging System',
+                                      style: TextStyle(color: Colors.white),
+                                    ),
+                                  ),
+                                  Switch(
+                                    value: _enableMessaging,
+                                    onChanged: (value) => setState(
+                                      () => _enableMessaging = value,
+                                    ),
+                                    activeColor: Colors.blue,
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+
+                      const SizedBox(height: 20),
+
                       if (_errorMessage != null)
                         Container(
                           padding: const EdgeInsets.all(15),
@@ -4670,9 +5179,10 @@ class _RegisterUserScreenState extends State<RegisterUserScreen> {
                             SizedBox(height: 8),
                             Text(
                               '• All users must have valid email\n'
-                              '• Students need location & camera\n'
-                              '• Teachers can manage attendance\n'
-                              '• Admins have full system access',
+                              '• Students get GPS enabled automatically\n'
+                              '• Teachers get messaging enabled\n'
+                              '• Admins have all features enabled\n'
+                              '• Students need GPS for attendance tracking',
                               style: TextStyle(
                                 color: Colors.white54,
                                 fontSize: 12,
@@ -4696,7 +5206,22 @@ class _RegisterUserScreenState extends State<RegisterUserScreen> {
     final isSelected = _selectedRole == value;
     return Expanded(
       child: InkWell(
-        onTap: () => setState(() => _selectedRole = value),
+        onTap: () {
+          setState(() {
+            _selectedRole = value;
+            // Set default permissions based on role
+            if (value == 'student') {
+              _enableGPS = true;
+              _enableMessaging = true;
+            } else if (value == 'teacher') {
+              _enableGPS = false;
+              _enableMessaging = true;
+            } else if (value == 'admin') {
+              _enableGPS = true;
+              _enableMessaging = true;
+            }
+          });
+        },
         borderRadius: BorderRadius.circular(10),
         child: Container(
           padding: const EdgeInsets.all(12),
@@ -4755,6 +5280,12 @@ class _RegisterUserScreenState extends State<RegisterUserScreen> {
         return;
       }
 
+      // Set permissions based on role
+      final gpsEnabled =
+          _selectedRole == 'admin' ||
+          (_selectedRole == 'student' && _enableGPS);
+      final messagingEnabled = _selectedRole == 'admin' || _enableMessaging;
+
       final newUser = {
         'id': '${_selectedRole}_${DateTime.now().millisecondsSinceEpoch}',
         'email': email,
@@ -4763,12 +5294,19 @@ class _RegisterUserScreenState extends State<RegisterUserScreen> {
         'lastName': _lastNameController.text.trim(),
         'role': _selectedRole,
         'createdAt': DateTime.now().toString(),
+        'gpsEnabled': gpsEnabled ? 1 : 0,
+        'messagingEnabled': messagingEnabled ? 1 : 0,
+        'locationPermission': 0,
+        'cameraPermission': 0,
       };
 
       await DatabaseHelper.instance.insertUser(newUser);
 
       setState(() {
-        _successMessage = 'User registered successfully!';
+        _successMessage =
+            'User registered successfully!\n'
+            'GPS: ${gpsEnabled ? 'Enabled' : 'Disabled'}\n'
+            'Messaging: ${messagingEnabled ? 'Enabled' : 'Disabled'}';
         _isLoading = false;
       });
 
@@ -4779,7 +5317,7 @@ class _RegisterUserScreenState extends State<RegisterUserScreen> {
       _passwordController.clear();
       _confirmPasswordController.clear();
 
-      await Future.delayed(const Duration(seconds: 2));
+      await Future.delayed(const Duration(seconds: 3));
       if (mounted) Navigator.pop(context);
     } catch (e) {
       setState(() {
