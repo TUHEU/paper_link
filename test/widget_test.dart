@@ -1764,6 +1764,7 @@ class CameraService {
 }
 
 // Paper Viewer Screen
+// Paper Viewer Screen
 class PaperViewerScreen extends StatelessWidget {
   final Map<String, dynamic> paper;
   final Uint8List? fileContent;
@@ -1811,20 +1812,25 @@ class PaperViewerScreen extends StatelessWidget {
               ),
             )
           : isPDF
-          ? _buildPDFViewer()
+          ? _buildPDFViewer(context, fileContent!, paper)
           : isImage
-          ? _buildImageViewer()
-          : _buildTextPreview(),
+          ? _buildImageViewer(context, fileContent!, isDark)
+          : _buildTextPreview(context, paper, isDark),
     );
   }
 
-  Widget _buildPDFViewer() {
+  Widget _buildPDFViewer(
+    BuildContext context,
+    Uint8List fileContent,
+    Map<String, dynamic> paper,
+  ) {
     try {
       final pdfController = PdfController(
-        document: PdfDocument.openData(fileContent!),
+        document: PdfDocument.openData(fileContent),
       );
       return PdfView(controller: pdfController, scrollDirection: Axis.vertical);
     } catch (e) {
+      final isDark = Theme.of(context).brightness == Brightness.dark;
       return Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -1840,9 +1846,7 @@ class PaperViewerScreen extends StatelessWidget {
               'Preview available in text format',
               style: TextStyle(
                 fontSize: 14,
-                color: Theme.of(context).brightness == Brightness.dark
-                    ? Colors.white70
-                    : Colors.grey,
+                color: isDark ? Colors.white70 : Colors.grey,
               ),
             ),
           ],
@@ -1851,21 +1855,26 @@ class PaperViewerScreen extends StatelessWidget {
     }
   }
 
-  Widget _buildImageViewer() {
+  Widget _buildImageViewer(
+    BuildContext context,
+    Uint8List fileContent,
+    bool isDark,
+  ) {
     return PhotoView(
-      imageProvider: MemoryImage(fileContent!),
+      imageProvider: MemoryImage(fileContent),
       backgroundDecoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark
-            ? Colors.black
-            : Colors.white,
+        color: isDark ? Colors.black : Colors.white,
       ),
       minScale: PhotoViewComputedScale.contained,
       maxScale: PhotoViewComputedScale.covered * 2.0,
     );
   }
 
-  Widget _buildTextPreview() {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+  Widget _buildTextPreview(
+    BuildContext context,
+    Map<String, dynamic> paper,
+    bool isDark,
+  ) {
     return SingleChildScrollView(
       padding: const EdgeInsets.all(20),
       child: Column(
